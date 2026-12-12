@@ -1594,6 +1594,14 @@
     // Default: medium
     "modal_max_width": "medium",
   },
+  // Settings related to the project symbols picker.
+  "project_symbols": {
+    // Controls when external symbols (such as dependencies outside the project) are included.
+    // Options: "always", "when_searching", "never"
+    //
+    // Default: always
+    "include_external_symbols": "always",
+  },
   // Settings related to the command palette.
   "command_palette": {
     // Whether to use command history ranking for sorting in the command palette.

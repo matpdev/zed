@@ -7,7 +7,7 @@ use gpui::{
 use ordered_float::OrderedFloat;
 use picker::{Picker, PickerDelegate, PreviewUpdate};
 use project::{Project, Symbol, lsp_store::SymbolLocation};
-use settings::Settings;
+use settings::{IncludeExternalSymbols, RegisterSetting, Settings};
 use std::{cmp::Reverse, sync::Arc};
 use theme::ActiveTheme;
 use theme_settings::ThemeSettings;
@@ -37,6 +37,23 @@ pub fn init(cx: &mut App) {
 }
 
 pub type ProjectSymbols = Entity<Picker<ProjectSymbolsDelegate>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, RegisterSetting)]
+pub struct ProjectSymbolsSettings {
+    pub include_external_symbols: IncludeExternalSymbols,
+}
+
+impl Settings for ProjectSymbolsSettings {
+    fn from_settings(content: &settings::SettingsContent) -> Self {
+        Self {
+            include_external_symbols: content
+                .project_symbols
+                .as_ref()
+                .and_then(|project_symbols| project_symbols.include_external_symbols)
+                .unwrap_or_default(),
+        }
+    }
+}
 
 pub struct ProjectSymbolsDelegate {
     workspace: WeakEntity<Workspace>,
@@ -75,15 +92,24 @@ impl ProjectSymbolsDelegate {
             &Default::default(),
             cx.background_executor().clone(),
         ));
-        let mut external_matches = cx.foreground_executor().block_on(fuzzy::match_strings(
-            &self.external_match_candidates,
-            query,
-            false,
-            true,
-            MAX_MATCHES - visible_matches.len().min(MAX_MATCHES),
-            &Default::default(),
-            cx.background_executor().clone(),
-        ));
+        let include_external = match ProjectSymbolsSettings::get_global(cx).include_external_symbols {
+            IncludeExternalSymbols::Always => true,
+            IncludeExternalSymbols::WhenSearching => !query.is_empty(),
+            IncludeExternalSymbols::Never => false,
+        };
+        let mut external_matches = if include_external {
+            cx.foreground_executor().block_on(fuzzy::match_strings(
+                &self.external_match_candidates,
+                query,
+                false,
+                true,
+                MAX_MATCHES - visible_matches.len().min(MAX_MATCHES),
+                &Default::default(),
+                cx.background_executor().clone(),
+            ))
+        } else {
+            Vec::new()
+        };
         let sort_key_for_match = |mat: &StringMatch| {
             let symbol = &self.symbols[mat.candidate_id];
             (Reverse(OrderedFloat(mat.score)), symbol.label.filter_text())
@@ -603,6 +629,137 @@ mod tests {
 
         symbols.update_in(cx, |p, window, cx| {
             assert!(p.delegate.render_match(0, false, window, cx).is_some());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_project_symbols_include_external_symbols(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/dir", json!({ "a.rs": "" })).await;
+
+        let project = Project::test(fs, ["/dir".as_ref()], cx).await;
+        let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+        language_registry.add(Arc::new(Language::new(
+            LanguageConfig {
+                name: "Rust".into(),
+                matcher: (LanguageMatcher {
+                    path_suffixes: vec!["rs".into()],
+                    ..Default::default()
+                })
+                .into(),
+                ..Default::default()
+            },
+            None,
+        )));
+
+        let mut fake_servers = language_registry.register_fake_lsp(
+            "Rust",
+            FakeLspAdapter {
+                capabilities: lsp::ServerCapabilities {
+                    workspace_symbol_provider: Some(OneOf::Left(true)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer("/dir/a.rs", cx)
+            })
+            .await
+            .unwrap();
+        let _handle = project.update(cx, |project, cx| {
+            project.register_buffer_with_language_servers(&buffer, cx)
+        });
+
+        let fake_server = fake_servers.next().await.unwrap();
+        let fake_symbols = [
+            symbol("local_fn", "/dir/a.rs"),
+            symbol("extern crate accesskit", "/home/user/.cargo/accesskit/lib.rs"),
+        ];
+        fake_server.set_request_handler::<lsp::request::WorkspaceSymbolRequest, _, _>(
+            move |params, _| {
+                let query = params.query;
+                let symbols: Vec<_> = fake_symbols
+                    .iter()
+                    .filter(|s| query.is_empty() || s.name.contains(&query))
+                    .cloned()
+                    .collect();
+                async move { Ok(Some(lsp::WorkspaceSymbolResponse::Flat(symbols))) }
+            },
+        );
+
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let symbols = cx.new_window_entity(|window, cx| {
+            Picker::uniform_list(
+                ProjectSymbolsDelegate::new(workspace.downgrade(), project.clone()),
+                window,
+                cx,
+            )
+        });
+
+        // Default ("always"): both local and external symbols are shown even on empty query.
+        symbols.update_in(cx, |picker, window, cx| {
+            picker.update_matches(String::new(), window, cx);
+        });
+        cx.run_until_parked();
+        symbols.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.matches.len(), 2);
+        });
+
+        // "when_searching": external symbols are hidden on empty query, shown when searching.
+        cx.update(|_window, cx| {
+            use gpui::UpdateGlobal;
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.project_symbols = Some(settings::ProjectSymbolsSettingsContent {
+                        include_external_symbols: Some(IncludeExternalSymbols::WhenSearching),
+                    });
+                });
+            });
+        });
+
+        symbols.update_in(cx, |picker, window, cx| {
+            picker.update_matches(String::new(), window, cx);
+        });
+        cx.run_until_parked();
+        symbols.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.matches.len(), 1);
+            assert_eq!(picker.delegate.matches[0].string, "local_fn");
+        });
+
+        symbols.update_in(cx, |picker, window, cx| {
+            picker.update_matches("accesskit".to_string(), window, cx);
+        });
+        cx.run_until_parked();
+        symbols.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.matches.len(), 1);
+            assert_eq!(picker.delegate.matches[0].string, "extern crate accesskit");
+        });
+
+        // "never": external symbols are never shown even when searching.
+        cx.update(|_window, cx| {
+            use gpui::UpdateGlobal;
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.project_symbols = Some(settings::ProjectSymbolsSettingsContent {
+                        include_external_symbols: Some(IncludeExternalSymbols::Never),
+                    });
+                });
+            });
+        });
+
+        symbols.update_in(cx, |picker, window, cx| {
+            picker.update_matches("accesskit".to_string(), window, cx);
+        });
+        cx.run_until_parked();
+        symbols.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.matches.len(), 0);
         });
     }
 

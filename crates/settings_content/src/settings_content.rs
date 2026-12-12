@@ -198,6 +198,9 @@ pub struct SettingsContent {
 
     pub call_hierarchy: Option<CallHierarchySettingsContent>,
 
+    /// Settings related to the project symbols picker.
+    pub project_symbols: Option<ProjectSymbolsSettingsContent>,
+
     pub git_panel: Option<GitPanelSettingsContent>,
     pub git_graph: Option<GitGraphSettingsContent>,
 
@@ -406,7 +409,7 @@ impl SettingsContent {
 fallible_options::flattened_deserialize!(SettingsContent {
     sections: { project, theme, extension, workspace, editor, remote },
     options: {
-        call_hierarchy, command_palette, file_finder, git_panel, git_graph, tabs, tab_bar, tab_switcher, status_bar, preview_tabs, agent,
+        call_hierarchy, project_symbols, command_palette, file_finder, git_panel, git_graph, tabs, tab_bar, tab_switcher, status_bar, preview_tabs, agent,
         agent_servers, audio, auto_update, base_keymap, collaboration_panel, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
@@ -1088,6 +1091,42 @@ pub struct CallHierarchySettingsContent {
     ///
     /// Default: medium
     pub modal_max_width: Option<ModalWidthContent>,
+}
+
+/// Controls when symbols from external dependencies (outside the current project)
+/// are included in the project symbols picker.
+#[derive(
+    Debug,
+    PartialEq,
+    Eq,
+    Clone,
+    Copy,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum IncludeExternalSymbols {
+    /// Always include symbols from external dependencies.
+    #[default]
+    Always,
+    /// Only include symbols from external dependencies when a search query is entered.
+    WhenSearching,
+    /// Never include symbols from external dependencies.
+    Never,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ProjectSymbolsSettingsContent {
+    /// Controls when external symbols (outside the project) are included in project symbols search.
+    ///
+    /// Default: always
+    pub include_external_symbols: Option<IncludeExternalSymbols>,
 }
 
 #[with_fallible_options]
