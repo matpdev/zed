@@ -16,14 +16,15 @@ pub use serde_json;
 // that we may want to shadow to provide a cleaner Rust API.
 pub use wit::{
     CodeLabel, CodeLabelSpan, CodeLabelSpanLiteral, Command, DownloadedFileType, EnvVars,
-    KeyValueStore, LanguageServerInstallationStatus, Project, Range, Worktree, download_file,
-    make_file_executable,
+    KeyValueStore, LanguageServerInstallationStatus, Project, Range, SelectionItem, Worktree,
+    download_file, make_file_executable, open_url, prompt_selection,
     zed::extension::context_server::ContextServerConfiguration,
     zed::extension::dap::{
         AttachRequest, BuildTaskDefinition, BuildTaskDefinitionTemplatePayload, BuildTaskTemplate,
-        DebugAdapterBinary, DebugConfig, DebugRequest, DebugScenario, DebugTaskDefinition,
-        LaunchRequest, StartDebuggingRequestArguments, StartDebuggingRequestArgumentsRequest,
-        TaskTemplate, TcpArguments, TcpArgumentsTemplate, resolve_tcp_template,
+        DebugAdapterBinary, DebugConfig, DebugRequest, DebugScenario, DebugSessionAction,
+        DebugTaskDefinition, LaunchRequest, StartDebuggingRequestArguments,
+        StartDebuggingRequestArgumentsRequest, TaskTemplate, TcpArguments, TcpArgumentsTemplate,
+        resolve_tcp_template, send_custom_request,
     },
     zed::extension::github::{
         GithubRelease, GithubReleaseAsset, GithubReleaseOptions, github_release_by_tag_name,
@@ -280,6 +281,26 @@ pub trait Extension: Send + Sync {
         _build_task: TaskTemplate,
     ) -> Result<DebugRequest, String> {
         Err("`run_dap_locator` not implemented".to_string())
+    }
+
+    /// Returns custom toolbar actions for a debug adapter session.
+    fn dap_session_actions(&mut self, _adapter_name: String) -> Vec<DebugSessionAction> {
+        Vec::new()
+    }
+
+    /// Called when a custom DAP event is emitted by a debug adapter.
+    fn on_dap_event(
+        &mut self,
+        _session_id: u64,
+        _event_name: String,
+        _body: Option<String>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Called when a document in a worktree is saved.
+    fn on_document_saved(&mut self, _worktree: &Worktree, _path: String) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -558,6 +579,19 @@ impl wit::Guest for Component {
         build_task: TaskTemplate,
     ) -> Result<DebugRequest, String> {
         extension().run_dap_locator(locator_name, build_task)
+    }
+    fn dap_session_actions(adapter_name: String) -> Vec<DebugSessionAction> {
+        extension().dap_session_actions(adapter_name)
+    }
+    fn on_dap_event(
+        session_id: u64,
+        event_name: String,
+        body: Option<String>,
+    ) -> Result<(), String> {
+        extension().on_dap_event(session_id, event_name, body)
+    }
+    fn on_document_saved(worktree: &Worktree, path: String) -> Result<(), String> {
+        extension().on_document_saved(worktree, path)
     }
 }
 

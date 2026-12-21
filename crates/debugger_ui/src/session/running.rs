@@ -89,6 +89,7 @@ pub struct RunningState {
     pub(crate) scenario: Option<DebugScenario>,
     pub(crate) scenario_context: Option<DebugScenarioContext>,
     memory_view: Entity<MemoryView>,
+    custom_actions: Vec<dap::adapters::DebugSessionAction>,
 }
 
 impl RunningState {
@@ -98,6 +99,36 @@ impl RunningState {
 
     pub(crate) fn active_pane(&self) -> &Entity<Pane> {
         &self.active_pane
+    }
+
+    pub(crate) fn custom_actions(&self) -> &[dap::adapters::DebugSessionAction] {
+        &self.custom_actions
+    }
+
+    pub(crate) fn trigger_custom_action(
+        &self,
+        action: &dap::adapters::DebugSessionAction,
+        cx: &mut Context<Self>,
+    ) {
+        if action.dap_command == "zed.extensionAction" {
+            let action_id = action.id.clone();
+            self.session.update(cx, |session, cx| {
+                session.emit_custom_event(
+                    "zed.sessionAction".to_string(),
+                    serde_json::json!({ "id": action_id }),
+                    cx,
+                );
+            });
+            return;
+        }
+        let arguments = action
+            .arguments
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok());
+        self.session
+            .read(cx)
+            .request_raw(action.dap_command.clone(), arguments, cx)
+            .detach_and_log_err(cx);
     }
 }
 
@@ -1015,8 +1046,24 @@ impl RunningState {
         };
         let active_pane = panes.first_pane();
 
+        let adapter_name = session.read(cx).adapter();
+        if let Some(adapter) = DapRegistry::global(cx).adapter(&adapter_name) {
+            cx.spawn(async move |this, cx| {
+                let actions = adapter.session_actions().await;
+                if !actions.is_empty() {
+                    this.update(cx, |this, cx| {
+                        this.custom_actions = actions;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
+
         Self {
             memory_view,
+            custom_actions: Vec::new(),
             session,
             workspace,
             project: weak_project,

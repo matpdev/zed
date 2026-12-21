@@ -4,6 +4,21 @@ interface dap {
     /// Resolves a specified TcpArgumentsTemplate into TcpArguments
     resolve-tcp-template: func(template: tcp-arguments-template) -> result<tcp-arguments, string>;
 
+    /// Sends a raw/custom DAP request to an active debug session.
+    send-custom-request: func(session-id: u64, command: string, arguments: option<string>) -> result<option<string>, string>;
+
+    /// A custom action exposed by a debug adapter in the debugger UI toolbar.
+    record debug-session-action {
+        /// Unique identifier for the action.
+        id: string,
+        /// Human-readable label for the button/tooltip.
+        label: string,
+        /// DAP command name to send when triggered (e.g. "hotReload" or "hotRestart").
+        dap-command: string,
+        /// Optional JSON-encoded arguments to pass with the DAP request.
+        arguments: option<string>,
+    }
+
     record launch-request {
         program: string,
         cwd: option<string>,

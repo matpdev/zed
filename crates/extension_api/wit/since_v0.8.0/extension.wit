@@ -11,7 +11,7 @@ world extension {
 
     use common.{env-vars, range};
     use context-server.{context-server-configuration};
-    use dap.{attach-request, build-task-template, debug-config, debug-adapter-binary, debug-task-definition, debug-request, debug-scenario, launch-request, resolved-task, start-debugging-request-arguments-request};
+    use dap.{attach-request, build-task-template, debug-config, debug-adapter-binary, debug-session-action, debug-task-definition, debug-request, debug-scenario, launch-request, resolved-task, start-debugging-request-arguments-request};
     use lsp.{completion, symbol};
     use process.{command};
     use slash-command.{slash-command, slash-command-argument-completion, slash-command-output};
@@ -67,6 +67,19 @@ world extension {
 
     /// Updates the installation status for the given language server.
     import set-language-server-installation-status: func(language-server-name: string, status: language-server-installation-status);
+
+    /// Opens a URL in the user's default browser.
+    import open-url: func(url: string) -> result<_, string>;
+
+    /// An item displayed in an extension-driven selection prompt.
+    record selection-item {
+        id: string,
+        label: string,
+        detail: option<string>,
+    }
+
+    /// Prompts the user to pick an item from a list and returns its `id`, or `none` if cancelled.
+    import prompt-selection: func(title: string, items: list<selection-item>) -> result<option<string>, string>;
 
     /// A Zed worktree.
     resource worktree {
@@ -180,4 +193,10 @@ world extension {
     export dap-config-to-scenario: func(config: debug-config) -> result<debug-scenario, string>;
     export dap-locator-create-scenario: func(locator-name: string, build-config-template: build-task-template, resolved-label: string, debug-adapter-name: string) -> option<debug-scenario>;
     export run-dap-locator: func(locator-name: string, config: resolved-task) -> result<debug-request, string>;
+    /// Returns custom toolbar actions for a debug adapter session (e.g. hot reload / hot restart).
+    export dap-session-actions: func(adapter-name: string) -> list<debug-session-action>;
+    /// Called when a custom DAP event is emitted by a debug adapter.
+    export on-dap-event: func(session-id: u64, event-name: string, body: option<string>) -> result<_, string>;
+    /// Called when a document in a worktree is saved.
+    export on-document-saved: func(worktree: borrow<worktree>, path: string) -> result<_, string>;
 }

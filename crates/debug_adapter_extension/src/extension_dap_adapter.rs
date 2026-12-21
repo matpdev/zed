@@ -10,7 +10,8 @@ use collections::HashMap;
 use dap::{
     StartDebuggingRequestArgumentsRequest,
     adapters::{
-        DapDelegate, DebugAdapter, DebugAdapterBinary, DebugAdapterName, DebugTaskDefinition,
+        DapDelegate, DebugAdapter, DebugAdapterBinary, DebugAdapterName, DebugSessionAction,
+        DebugTaskDefinition,
     },
 };
 use extension::{Extension, WorktreeDelegate};
@@ -117,5 +118,12 @@ impl DebugAdapter for ExtensionDapAdapter {
         self.extension
             .dap_request_kind(self.debug_adapter_name.clone(), config.clone())
             .await
+    }
+
+    async fn session_actions(&self) -> Vec<DebugSessionAction> {
+        self.extension
+            .dap_session_actions(self.debug_adapter_name.clone())
+            .await
+            .unwrap_or_default()
     }
 }

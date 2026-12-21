@@ -20,6 +20,7 @@ pub mod debugger_panel;
 mod dropdown_menus;
 mod new_process_modal;
 mod persistence;
+mod selection_modal;
 pub(crate) mod session;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -110,6 +111,7 @@ actions!(
 
 pub fn init(cx: &mut App) {
     workspace::FollowableViewRegistry::register::<DebugSession>(cx);
+    selection_modal::register_ui_proxy(cx);
 
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace

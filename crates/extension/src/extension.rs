@@ -188,6 +188,17 @@ pub trait Extension: Send + Sync + 'static {
         locator_name: String,
         config: SpawnInTerminal,
     ) -> Result<DebugRequest>;
+
+    async fn dap_session_actions(&self, dap_name: Arc<str>) -> Result<Vec<DebugSessionAction>>;
+
+    async fn on_dap_event(
+        &self,
+        session_id: u64,
+        event_name: String,
+        body: Option<String>,
+    ) -> Result<()>;
+
+    async fn on_document_saved(&self, worktree: Arc<dyn WorktreeDelegate>, path: String) -> Result<()>;
 }
 
 pub fn parse_wasm_extension_version(extension_id: &str, wasm_bytes: &[u8]) -> Result<Version> {

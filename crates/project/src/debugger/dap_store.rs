@@ -2,7 +2,7 @@ use super::{
     breakpoint_store::BreakpointStore,
     dap_command::EvaluateCommand,
     locators,
-    session::{self, Session, SessionStateEvent},
+    session::{self, Session, SessionEvent, SessionStateEvent},
 };
 use remote::Interactive;
 
@@ -30,7 +30,11 @@ use futures::{
     channel::mpsc::{self, UnboundedSender},
     future::{Shared, join_all},
 };
-use gpui::{App, AppContext, AsyncApp, Context, Entity, EventEmitter, SharedString, Task, TaskExt};
+use extension::{ExtensionDapSessionProxy, ExtensionHostProxy};
+use gpui::{
+    App, AppContext, AsyncApp, BorrowAppContext, Context, Entity, EventEmitter, Global,
+    SharedString, Task, TaskExt, WeakEntity,
+};
 use http_client::HttpClient;
 use language::{Buffer, LanguageToolchainStore};
 use node_runtime::NodeRuntime;
@@ -63,6 +67,11 @@ pub enum DapStoreEvent {
     DebugClientEvent {
         session_id: SessionId,
         message: Message,
+    },
+    CustomSessionEvent {
+        session_id: SessionId,
+        event: String,
+        body: serde_json::Value,
     },
     Notification(String),
     RemoteHasInitialized,
@@ -199,6 +208,8 @@ impl DapStore {
         fs: Arc<dyn Fs>,
         cx: &mut Context<Self>,
     ) -> Self {
+        register_dap_session_proxy(cx.weak_entity(), cx);
+
         cx.background_spawn(async move {
             let dir = paths::debug_adapters_dir().join("js-debug-companion");
 
@@ -498,6 +509,19 @@ impl DapStore {
                 SessionStateEvent::Restart | SessionStateEvent::SpawnChildSession { .. } => {}
                 SessionStateEvent::Running => {
                     cx.emit(DapStoreEvent::DebugClientStarted(session_id));
+                }
+            }
+        })
+        .detach();
+
+        cx.subscribe(&session, {
+            move |_, _, event: &SessionEvent, cx| {
+                if let SessionEvent::CustomEvent { event, body } = event {
+                    cx.emit(DapStoreEvent::CustomSessionEvent {
+                        session_id,
+                        event: event.clone(),
+                        body: body.clone(),
+                    });
                 }
             }
         })
@@ -1035,5 +1059,63 @@ impl dap::adapters::DapDelegate for DapAdapterDelegate {
 
     fn is_headless(&self) -> bool {
         self.is_headless
+    }
+}
+
+#[derive(Default)]
+struct DapSessionProxyRegistry {
+    stores: Vec<WeakEntity<DapStore>>,
+}
+
+impl Global for DapSessionProxyRegistry {}
+
+struct DapSessionProxy;
+
+impl ExtensionDapSessionProxy for DapSessionProxy {
+    fn send_custom_request(
+        &self,
+        session_id: u64,
+        command: String,
+        arguments: Option<String>,
+        cx: &mut App,
+    ) -> Task<Result<Option<String>>> {
+        let Some(registry) = cx.try_global::<DapSessionProxyRegistry>() else {
+            return Task::ready(Err(anyhow!("No active DAP stores")));
+        };
+        let target_id = SessionId(session_id as u32);
+        let session = registry
+            .stores
+            .iter()
+            .filter_map(|store| store.upgrade())
+            .find_map(|store| store.read(cx).session_by_id(target_id));
+
+        let Some(session) = session else {
+            return Task::ready(Err(anyhow!("DAP session {session_id} not found")));
+        };
+
+        let parsed_arguments = match arguments {
+            Some(raw) => match serde_json::from_str(&raw) {
+                Ok(value) => Some(value),
+                Err(error) => return Task::ready(Err(anyhow!("Invalid JSON arguments: {error}"))),
+            },
+            None => None,
+        };
+
+        let task = session.read(cx).request_raw(command, parsed_arguments, cx);
+        cx.background_spawn(async move {
+            let body = task.await?;
+            Ok(body.map(|value| value.to_string()))
+        })
+    }
+}
+
+fn register_dap_session_proxy(store: WeakEntity<DapStore>, cx: &mut App) {
+    let initialized = cx.try_global::<DapSessionProxyRegistry>().is_some();
+    cx.update_default_global::<DapSessionProxyRegistry, _>(|registry, _| {
+        registry.stores.retain(|existing| existing.upgrade().is_some());
+        registry.stores.push(store);
+    });
+    if !initialized {
+        ExtensionHostProxy::default_global(cx).register_dap_session_proxy(DapSessionProxy);
     }
 }

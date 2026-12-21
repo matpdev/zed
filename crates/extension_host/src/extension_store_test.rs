@@ -15,7 +15,8 @@ use client::{AnyProtoClient, TypedEnvelope, proto};
 use collections::{BTreeMap, HashMap, HashSet};
 use extension::{
     BuildTaskTemplate, CodeLabel, Command, Completion, ContextServerConfiguration,
-    DebugAdapterBinary, DebugRequest, DebugScenario, DebugTaskDefinition, Extension,
+    DebugAdapterBinary, DebugRequest, DebugScenario, DebugSessionAction, DebugTaskDefinition,
+    Extension,
     ExtensionHostProxy, KeyValueStoreDelegate, LibManifestEntry, ProjectDelegate, SlashCommand,
     SlashCommandArgumentCompletion, SlashCommandOutput, StartDebuggingRequestArgumentsRequest,
     Symbol, WorktreeDelegate,
@@ -4375,5 +4376,26 @@ impl Extension for FakeExtension {
         _config: SpawnInTerminal,
     ) -> anyhow::Result<DebugRequest> {
         anyhow::bail!("not supported by FakeExtension")
+    }
+
+    async fn dap_session_actions(&self, _dap_name: Arc<str>) -> anyhow::Result<Vec<DebugSessionAction>> {
+        Ok(Vec::new())
+    }
+
+    async fn on_dap_event(
+        &self,
+        _session_id: u64,
+        _event_name: String,
+        _body: Option<String>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn on_document_saved(
+        &self,
+        _worktree: Arc<dyn WorktreeDelegate>,
+        _path: String,
+    ) -> anyhow::Result<()> {
+        Ok(())
     }
 }

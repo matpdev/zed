@@ -346,6 +346,15 @@ pub async fn download_adapter_from_github(
     Ok(version_path)
 }
 
+/// A custom action exposed by a debug adapter in the debugger UI toolbar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebugSessionAction {
+    pub id: String,
+    pub label: String,
+    pub dap_command: String,
+    pub arguments: Option<String>,
+}
+
 #[async_trait(?Send)]
 pub trait DebugAdapter: 'static + Send + Sync {
     fn name(&self) -> DebugAdapterName;
@@ -365,6 +374,11 @@ pub trait DebugAdapter: 'static + Send + Sync {
     /// Returns the language name of an adapter if it only supports one language
     fn adapter_language_name(&self) -> Option<LanguageName> {
         None
+    }
+
+    /// Returns custom toolbar actions for a debug session using this adapter.
+    async fn session_actions(&self) -> Vec<DebugSessionAction> {
+        Vec::new()
     }
 
     /// Extracts the kind (attach/launch) of debug configuration from the given JSON config.

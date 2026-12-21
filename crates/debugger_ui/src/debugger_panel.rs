@@ -859,6 +859,28 @@ impl DebugPanel {
                                             }),
                                     )
                                     .child(Divider::vertical())
+                                    .children(
+                                        running_state
+                                            .read(cx)
+                                            .custom_actions()
+                                            .iter()
+                                            .cloned()
+                                            .map(|action| {
+                                                let action_id = SharedString::from(format!(
+                                                    "dap-custom-action-{}",
+                                                    action.id
+                                                ));
+                                                let label = SharedString::from(action.label.clone());
+                                                Button::new(action_id, label)
+                                                    .style(ButtonStyle::Subtle)
+                                                    .on_click(window.listener_for(
+                                                        running_state,
+                                                        move |this, _, _window, cx| {
+                                                            this.trigger_custom_action(&action, cx);
+                                                        },
+                                                    ))
+                                            }),
+                                    )
                                     .child(
                                         IconButton::new("debug-restart", IconName::RotateCcw)
                                             .icon_size(IconSize::Small)

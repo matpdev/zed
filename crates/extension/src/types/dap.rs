@@ -1,6 +1,6 @@
 pub use dap::{
     StartDebuggingRequestArguments, StartDebuggingRequestArgumentsRequest,
-    adapters::{DebugAdapterBinary, DebugTaskDefinition, TcpArguments},
+    adapters::{DebugAdapterBinary, DebugSessionAction, DebugTaskDefinition, TcpArguments},
 };
 pub use task::{
     AttachRequest, BuildTaskDefinition, DebugRequest, DebugScenario, LaunchRequest,

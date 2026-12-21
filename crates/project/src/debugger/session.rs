@@ -807,6 +807,10 @@ pub enum SessionEvent {
     DataBreakpointInfo,
     ConsoleOutput,
     HistoricSnapshotSelected,
+    CustomEvent {
+        event: String,
+        body: Value,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1653,6 +1657,11 @@ impl Session {
                         return;
                     };
                     self.kill_browser(request, cx);
+                } else {
+                    cx.emit(SessionEvent::CustomEvent {
+                        event: event.event,
+                        body: event.body,
+                    });
                 }
             }
         }
@@ -2244,6 +2253,25 @@ impl Session {
             })
             .ok();
         }));
+    }
+
+    /// Send a raw/custom DAP request to the running debug adapter.
+    pub fn request_raw(
+        &self,
+        command: String,
+        arguments: Option<Value>,
+        cx: &App,
+    ) -> Task<Result<Option<Value>>> {
+        let Some(running) = self.as_running() else {
+            return Task::ready(Err(anyhow!("Session is not running")));
+        };
+        let client = running.client.clone();
+        cx.background_spawn(async move { client.request_raw(command, arguments).await })
+    }
+
+    /// Emit a custom event on this session so extension listeners can handle local UI actions.
+    pub fn emit_custom_event(&mut self, event: String, body: Value, cx: &mut Context<Self>) {
+        cx.emit(SessionEvent::CustomEvent { event, body });
     }
 
     pub fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()> {

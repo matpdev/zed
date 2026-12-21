@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use dap::{DebugRequest, StartDebuggingRequestArgumentsRequest};
 use extension::{
     CodeLabel, Command, Completion, ContextServerConfiguration, DebugAdapterBinary,
-    DebugTaskDefinition, ExtensionCapability, ExtensionHostProxy, KeyValueStoreDelegate,
+    DebugSessionAction, DebugTaskDefinition, ExtensionCapability, ExtensionHostProxy,
+    KeyValueStoreDelegate,
     ProjectDelegate, SlashCommand, SlashCommandArgumentCompletion, SlashCommandOutput, Symbol,
     WorktreeDelegate,
 };
@@ -71,7 +72,9 @@ pub struct WasmExtension {
 
 impl Drop for WasmExtension {
     fn drop(&mut self) {
-        self.tx.close_channel();
+        if Arc::strong_count(&self._task) == 1 {
+            self.tx.close_channel();
+        }
     }
 }
 
@@ -530,6 +533,46 @@ impl extension::Extension for WasmExtension {
             async move {
                 extension
                     .call_run_dap_locator(store, locator_name, config)
+                    .await?
+                    .map_err(|err| store.data().extension_error(err))
+            }
+            .boxed()
+        })
+        .await?
+    }
+
+    async fn dap_session_actions(&self, dap_name: Arc<str>) -> Result<Vec<DebugSessionAction>> {
+        Ok(self
+            .call(move |extension, store| {
+                async move { extension.call_dap_session_actions(store, &dap_name).await }.boxed()
+            })
+            .await??)
+    }
+
+    async fn on_dap_event(
+        &self,
+        session_id: u64,
+        event_name: String,
+        body: Option<String>,
+    ) -> Result<()> {
+        self.call(move |extension, store| {
+            async move {
+                extension
+                    .call_on_dap_event(store, session_id, &event_name, body.as_deref())
+                    .await?
+                    .map_err(|err| store.data().extension_error(err))
+            }
+            .boxed()
+        })
+        .await?
+    }
+
+    async fn on_document_saved(&self, worktree: Arc<dyn WorktreeDelegate>, path: String) -> Result<()> {
+        self.call(move |extension, store| {
+            async move {
+                let resource = store.data_mut().table.push(worktree)?;
+                extension
+                    .call_on_document_saved(store, resource, &path)
                     .await?
                     .map_err(|err| store.data().extension_error(err))
             }

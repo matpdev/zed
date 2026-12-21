@@ -4690,6 +4690,7 @@ dependencies = [
  "db",
  "debugger_tools",
  "editor",
+ "extension",
  "feature_flags",
  "file_icons",
  "futures 0.3.34",

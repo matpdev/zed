@@ -31,6 +31,8 @@ pub struct ExtensionHostProxy {
     snippet_proxy: RwLock<Option<Arc<dyn ExtensionSnippetProxy>>>,
     context_server_proxy: RwLock<Option<Arc<dyn ExtensionContextServerProxy>>>,
     debug_adapter_provider_proxy: RwLock<Option<Arc<dyn ExtensionDebugAdapterProviderProxy>>>,
+    dap_session_proxy: RwLock<Option<Arc<dyn ExtensionDapSessionProxy>>>,
+    ui_proxy: RwLock<Option<Arc<dyn ExtensionUiProxy>>>,
     language_model_provider_proxy: RwLock<Option<Arc<dyn ExtensionLanguageModelProviderProxy>>>,
 }
 
@@ -56,6 +58,8 @@ impl ExtensionHostProxy {
             snippet_proxy: RwLock::default(),
             context_server_proxy: RwLock::default(),
             debug_adapter_provider_proxy: RwLock::default(),
+            dap_session_proxy: RwLock::default(),
+            ui_proxy: RwLock::default(),
             language_model_provider_proxy: RwLock::default(),
         }
     }
@@ -88,6 +92,14 @@ impl ExtensionHostProxy {
         self.debug_adapter_provider_proxy
             .write()
             .replace(Arc::new(proxy));
+    }
+
+    pub fn register_dap_session_proxy(&self, proxy: impl ExtensionDapSessionProxy) {
+        self.dap_session_proxy.write().replace(Arc::new(proxy));
+    }
+
+    pub fn register_ui_proxy(&self, proxy: impl ExtensionUiProxy) {
+        self.ui_proxy.write().replace(Arc::new(proxy));
     }
 
     pub fn register_language_model_provider_proxy(
@@ -413,6 +425,63 @@ impl ExtensionDebugAdapterProviderProxy for ExtensionHostProxy {
         };
 
         proxy.unregister_debug_locator(locator_name)
+    }
+}
+
+pub trait ExtensionDapSessionProxy: Send + Sync + 'static {
+    fn send_custom_request(
+        &self,
+        session_id: u64,
+        command: String,
+        arguments: Option<String>,
+        cx: &mut App,
+    ) -> Task<Result<Option<String>>>;
+}
+
+impl ExtensionDapSessionProxy for ExtensionHostProxy {
+    fn send_custom_request(
+        &self,
+        session_id: u64,
+        command: String,
+        arguments: Option<String>,
+        cx: &mut App,
+    ) -> Task<Result<Option<String>>> {
+        let Some(proxy) = self.dap_session_proxy.read().clone() else {
+            return Task::ready(Err(anyhow::anyhow!("DAP session proxy is not registered")));
+        };
+
+        proxy.send_custom_request(session_id, command, arguments, cx)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionSelectionItem {
+    pub id: String,
+    pub label: String,
+    pub detail: Option<String>,
+}
+
+pub trait ExtensionUiProxy: Send + Sync + 'static {
+    fn prompt_selection(
+        &self,
+        title: String,
+        items: Vec<ExtensionSelectionItem>,
+        cx: &mut App,
+    ) -> Task<Result<Option<String>>>;
+}
+
+impl ExtensionUiProxy for ExtensionHostProxy {
+    fn prompt_selection(
+        &self,
+        title: String,
+        items: Vec<ExtensionSelectionItem>,
+        cx: &mut App,
+    ) -> Task<Result<Option<String>>> {
+        let Some(proxy) = self.ui_proxy.read().clone() else {
+            return Task::ready(Err(anyhow::anyhow!("UI proxy is not registered")));
+        };
+
+        proxy.prompt_selection(title, items, cx)
     }
 }
 

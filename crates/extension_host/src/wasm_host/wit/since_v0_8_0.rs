@@ -11,7 +11,8 @@ use async_compression::futures::bufread::{BzDecoder, GzipDecoder};
 use async_tar::Archive;
 use async_trait::async_trait;
 use extension::{
-    ExtensionLanguageServerProxy, KeyValueStoreDelegate, ProjectDelegate, WorktreeDelegate,
+    ExtensionDapSessionProxy as _, ExtensionLanguageServerProxy, ExtensionSelectionItem,
+    ExtensionUiProxy as _, KeyValueStoreDelegate, ProjectDelegate, WorktreeDelegate,
 };
 use futures::{AsyncReadExt, io::BufReader, lock::Mutex};
 use gpui::{BackgroundExecutor, SharedString};
@@ -946,9 +947,68 @@ impl dap::Host for WasmState {
         .await
         .to_wasmtime_result()
     }
+
+    async fn send_custom_request(
+        &mut self,
+        session_id: u64,
+        command: String,
+        arguments: Option<String>,
+    ) -> wasmtime::Result<Result<Option<String>, String>> {
+        let proxy = self.host.proxy.clone();
+        self.on_main_thread(async move |cx| {
+            let task = cx.update(|cx| proxy.send_custom_request(session_id, command, arguments, cx));
+            task.await
+        })
+        .await
+        .to_wasmtime_result()
+    }
+}
+
+impl From<dap::DebugSessionAction> for extension::DebugSessionAction {
+    fn from(action: dap::DebugSessionAction) -> Self {
+        Self {
+            id: action.id,
+            label: action.label,
+            dap_command: action.dap_command,
+            arguments: action.arguments,
+        }
+    }
 }
 
 impl ExtensionImports for WasmState {
+    async fn open_url(&mut self, url: String) -> wasmtime::Result<Result<(), String>> {
+        self.on_main_thread(async move |cx| {
+            cx.update(|cx| {
+                cx.open_url(&url);
+                Ok(())
+            })
+        })
+        .await
+        .to_wasmtime_result()
+    }
+
+    async fn prompt_selection(
+        &mut self,
+        title: String,
+        items: Vec<SelectionItem>,
+    ) -> wasmtime::Result<Result<Option<String>, String>> {
+        let proxy = self.host.proxy.clone();
+        let items = items
+            .into_iter()
+            .map(|item| ExtensionSelectionItem {
+                id: item.id,
+                label: item.label,
+                detail: item.detail,
+            })
+            .collect();
+        self.on_main_thread(async move |cx| {
+            let task = cx.update(|cx| proxy.prompt_selection(title, items, cx));
+            task.await
+        })
+        .await
+        .to_wasmtime_result()
+    }
+
     async fn get_settings(
         &mut self,
         location: Option<self::SettingsLocation>,

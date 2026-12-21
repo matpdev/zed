@@ -15,9 +15,9 @@ use collections::{BTreeMap, BTreeSet, FxHashSet, HashMap, HashSet, btree_map};
 pub use extension::ExtensionManifest;
 use extension::extension_builder::{CompileExtensionOptions, ExtensionBuilder};
 use extension::{
-    ExtensionContextServerProxy, ExtensionDebugAdapterProviderProxy, ExtensionEvents,
-    ExtensionGrammarProxy, ExtensionHostProxy, ExtensionLanguageProxy,
-    ExtensionLanguageServerProxy, ExtensionSnippetProxy, ExtensionThemeProxy,
+    Extension as _, ExtensionContextServerProxy, ExtensionDebugAdapterProviderProxy,
+    ExtensionEvents, ExtensionGrammarProxy, ExtensionHostProxy, ExtensionLanguageProxy,
+    ExtensionLanguageServerProxy, ExtensionSnippetProxy, ExtensionThemeProxy, WorktreeDelegate,
 };
 use fs::{Fs, RemoveOptions, RenameOptions};
 use futures::future::{Shared, join_all};
@@ -40,7 +40,11 @@ use language::{
     QueryFileContents, QueryFiles, Rope,
 };
 use node_runtime::NodeRuntime;
-use project::{ContextProviderWithTasks, Project};
+use project::{
+    ContextProviderWithTasks, File as ProjectFile, Project, buffer_store::BufferStore,
+    buffer_store::BufferStoreEvent, debugger::dap_store::DapStore,
+    debugger::dap_store::DapStoreEvent, worktree_store::WorktreeStore,
+};
 use release_channel::ReleaseChannel;
 use remote::{ConnectionState, RemoteClient, RemoteClientEvent};
 use semver::Version;
@@ -346,11 +350,17 @@ pub fn init(
     cx.set_global(GlobalExtensionStore(store));
 
     cx.observe_new::<Project>(|project, _window, cx| {
-        let Some(client) = project.remote_client() else {
-            return;
-        };
         if let Some(store) = ExtensionStore::try_global(cx) {
-            store.update(cx, |store, cx| store.register_remote_client(client, cx));
+            if let Some(client) = project.remote_client() {
+                store.update(cx, |store, cx| store.register_remote_client(client, cx));
+            }
+            let dap_store = project.dap_store();
+            let buffer_store = project.buffer_store().clone();
+            let worktree_store = project.worktree_store();
+            let fs = project.fs().clone();
+            store.update(cx, |store, cx| {
+                store.register_project_hooks(dap_store, buffer_store, worktree_store, fs, cx);
+            });
         }
     })
     .detach();
@@ -2367,6 +2377,195 @@ impl ExtensionStore {
                 _subscriptions: Subscription::join(event_subscription, release_subscription),
             },
         );
+    }
+
+    pub fn register_project_hooks(
+        &mut self,
+        dap_store: Entity<DapStore>,
+        buffer_store: Entity<BufferStore>,
+        worktree_store: Entity<WorktreeStore>,
+        fs: Arc<dyn Fs>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe(&dap_store, |this, _, event, cx| match event {
+            DapStoreEvent::DebugClientStarted(session_id) => {
+                this.dispatch_dap_event(
+                    session_id.0 as u64,
+                    "zed.sessionStarted".to_string(),
+                    None,
+                    cx,
+                );
+            }
+            DapStoreEvent::DebugClientShutdown(session_id) => {
+                this.dispatch_dap_event(
+                    session_id.0 as u64,
+                    "zed.sessionShutdown".to_string(),
+                    None,
+                    cx,
+                );
+            }
+            DapStoreEvent::CustomSessionEvent {
+                session_id,
+                event,
+                body,
+            } => {
+                this.dispatch_dap_event(
+                    session_id.0 as u64,
+                    event.clone(),
+                    Some(body.to_string()),
+                    cx,
+                );
+            }
+            _ => {}
+        })
+        .detach();
+
+        let subscribe_buffer = {
+            let worktree_store = worktree_store.clone();
+            let fs = fs.clone();
+            move |buffer: &Entity<language::Buffer>, cx: &mut Context<Self>| {
+                let worktree_store = worktree_store.clone();
+                let fs = fs.clone();
+                cx.subscribe(buffer, move |this, buffer, event, cx| {
+                    if !matches!(event, language::BufferEvent::Saved) {
+                        return;
+                    }
+                    let Some(file) = ProjectFile::from_dyn(buffer.read(cx).file()) else {
+                        return;
+                    };
+                    let worktree_id = file.worktree_id(cx);
+                    let rel_path = file.path.as_unix_str().to_string();
+                    let Some(worktree) = worktree_store.read(cx).worktree_for_id(worktree_id, cx)
+                    else {
+                        return;
+                    };
+                    let root_path = worktree.read(cx).abs_path().to_path_buf();
+                    let delegate = Arc::new(ProjectWorktreeDelegate {
+                        id: worktree_id.to_proto(),
+                        root_path,
+                        fs: fs.clone(),
+                    });
+                    this.dispatch_document_saved(delegate, rel_path, cx);
+                })
+                .detach();
+            }
+        };
+
+        let existing_buffers: Vec<Entity<language::Buffer>> =
+            buffer_store.read(cx).buffers().collect();
+        for buffer in &existing_buffers {
+            subscribe_buffer(buffer, cx);
+        }
+
+        cx.subscribe(&buffer_store, move |_this, _, event, cx| {
+            let BufferStoreEvent::BufferAdded(buffer) = event else {
+                return;
+            };
+            subscribe_buffer(buffer, cx);
+        })
+        .detach();
+    }
+
+    fn dispatch_dap_event(
+        &self,
+        session_id: u64,
+        event_name: String,
+        body: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let extensions: Vec<WasmExtension> = self
+            .wasm_extensions
+            .iter()
+            .filter(|(_, ext)| ext.zed_api_version >= Version::new(0, 8, 0))
+            .map(|(_, ext)| ext.clone())
+            .collect();
+        if extensions.is_empty() {
+            return;
+        }
+        log::debug!(
+            "Dispatching DAP event `{event_name}` (session {session_id}) to {} extension(s)",
+            extensions.len()
+        );
+        cx.background_spawn(async move {
+            for extension in extensions {
+                if let Err(error) = extension
+                    .on_dap_event(session_id, event_name.clone(), body.clone())
+                    .await
+                {
+                    log::error!("Extension `on_dap_event` failed: {error:#}");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn dispatch_document_saved(
+        &self,
+        worktree: Arc<dyn WorktreeDelegate>,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let extensions: Vec<WasmExtension> = self
+            .wasm_extensions
+            .iter()
+            .filter(|(_, ext)| ext.zed_api_version >= Version::new(0, 8, 0))
+            .map(|(_, ext)| ext.clone())
+            .collect();
+        if extensions.is_empty() {
+            return;
+        }
+        log::debug!(
+            "Dispatching `on_document_saved` for `{path}` to {} extension(s)",
+            extensions.len()
+        );
+        cx.background_spawn(async move {
+            for extension in extensions {
+                if let Err(error) = extension
+                    .on_document_saved(worktree.clone(), path.clone())
+                    .await
+                {
+                    log::error!("Extension `on_document_saved` failed: {error:#}");
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+struct ProjectWorktreeDelegate {
+    id: u64,
+    root_path: PathBuf,
+    fs: Arc<dyn Fs>,
+}
+
+#[async_trait::async_trait]
+impl WorktreeDelegate for ProjectWorktreeDelegate {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn root_path(&self) -> String {
+        self.root_path.to_string_lossy().into_owned()
+    }
+
+    async fn read_text_file(&self, path: &util::rel_path::RelPath) -> Result<String> {
+        let abs_path = self.root_path.join(path.as_std_path());
+        self.fs.load(&abs_path).await
+    }
+
+    async fn which(&self, binary_name: String) -> Option<String> {
+        let path_var = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(&binary_name);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+        None
+    }
+
+    async fn shell_env(&self) -> Vec<(String, String)> {
+        std::env::vars().collect()
     }
 }
 

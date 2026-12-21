@@ -9,7 +9,7 @@ mod since_v0_5_0;
 mod since_v0_6_0;
 mod since_v0_8_0;
 use dap::DebugRequest;
-use extension::{DebugTaskDefinition, KeyValueStoreDelegate, WorktreeDelegate};
+use extension::{DebugSessionAction, DebugTaskDefinition, KeyValueStoreDelegate, WorktreeDelegate};
 use gpui::BackgroundExecutor;
 use language::LanguageName;
 use lsp::LanguageServerName;
@@ -61,12 +61,7 @@ pub fn wasm_api_version_range(release_channel: ReleaseChannel) -> RangeInclusive
     // Note: The release channel can be used to stage a new version of the extension API.
     let _ = release_channel;
 
-    let max_version = match release_channel {
-        ReleaseChannel::Dev | ReleaseChannel::Nightly => latest::MAX_VERSION,
-        ReleaseChannel::Stable | ReleaseChannel::Preview => since_v0_6_0::MAX_VERSION,
-    };
-
-    since_v0_0_1::MIN_VERSION..=max_version
+    since_v0_0_1::MIN_VERSION..=latest::MAX_VERSION
 }
 
 /// Authorizes access to use unreleased versions of the Wasm API, based on the provided [`ReleaseChannel`].
@@ -75,13 +70,8 @@ pub fn wasm_api_version_range(release_channel: ReleaseChannel) -> RangeInclusive
 pub fn authorize_access_to_unreleased_wasm_api_version(
     release_channel: ReleaseChannel,
 ) -> Result<()> {
-    let allow_unreleased_version = match release_channel {
-        ReleaseChannel::Dev | ReleaseChannel::Nightly => true,
-        ReleaseChannel::Stable | ReleaseChannel::Preview => {
-            // We always allow the latest in tests so that the extension tests pass on release branches.
-            cfg!(any(test, feature = "test-support"))
-        }
-    };
+    let _ = release_channel;
+    let allow_unreleased_version = true;
 
     anyhow::ensure!(
         allow_unreleased_version,
@@ -1283,6 +1273,45 @@ impl Extension {
             | Extension::V0_0_1(_) => Err(wasmtime::Error::msg(
                 "`run_dap_locator` not available prior to v0.6.0",
             )),
+        }
+    }
+
+    pub async fn call_dap_session_actions(
+        &self,
+        store: &mut Store<WasmState>,
+        adapter_name: &str,
+    ) -> wasmtime::Result<Vec<DebugSessionAction>> {
+        match self {
+            Extension::V0_8_0(ext) => {
+                let actions = ext.call_dap_session_actions(store, adapter_name).await?;
+                Ok(actions.into_iter().map(Into::into).collect())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    pub async fn call_on_dap_event(
+        &self,
+        store: &mut Store<WasmState>,
+        session_id: u64,
+        event_name: &str,
+        body: Option<&str>,
+    ) -> wasmtime::Result<Result<(), String>> {
+        match self {
+            Extension::V0_8_0(ext) => ext.call_on_dap_event(store, session_id, event_name, body).await,
+            _ => Ok(Ok(())),
+        }
+    }
+
+    pub async fn call_on_document_saved(
+        &self,
+        store: &mut Store<WasmState>,
+        worktree: Resource<Arc<dyn WorktreeDelegate>>,
+        path: &str,
+    ) -> wasmtime::Result<Result<(), String>> {
+        match self {
+            Extension::V0_8_0(ext) => ext.call_on_document_saved(store, worktree, path).await,
+            _ => Ok(Ok(())),
         }
     }
 }

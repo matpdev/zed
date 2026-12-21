@@ -99,15 +99,37 @@ impl DebugAdapterClient {
     /// Note: This function will block until a response is sent back from the adapter
     pub async fn request<R: Request>(&self, arguments: R::Arguments) -> Result<R::Response> {
         let serialized_arguments = serde_json::to_value(arguments)?;
+        let body = self
+            .request_raw(R::COMMAND.to_string(), Some(serialized_arguments))
+            .await?;
 
+        if let Some(json) = body {
+            Ok(serde_json::from_value(json)?)
+        // Note: dap types configure themselves to return `None` when an empty object is received,
+        // which then fails here...
+        } else if let Ok(result) =
+            serde_json::from_value(serde_json::Value::Object(Default::default()))
+        {
+            Ok(result)
+        } else {
+            Ok(serde_json::from_value(Default::default())?)
+        }
+    }
+
+    /// Send an untyped/custom DAP request to an adapter and get its raw JSON response body back.
+    pub async fn request_raw(
+        &self,
+        command: String,
+        arguments: Option<serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>> {
         let (callback_tx, callback_rx) = oneshot::channel::<Result<Response>>();
 
         let sequence_id = self.next_sequence_id();
 
         let request = crate::messages::Request {
             seq: sequence_id,
-            command: R::COMMAND.to_string(),
-            arguments: Some(serialized_arguments),
+            command: command.clone(),
+            arguments,
         };
         self.transport_delegate
             .pending_requests
@@ -117,14 +139,12 @@ impl DebugAdapterClient {
         log::debug!(
             "Client {} send `{}` request with sequence_id: {}",
             self.id.0,
-            R::COMMAND,
+            command,
             sequence_id
         );
         log::debug!("  request: {request:?}");
 
         self.send_message(Message::Request(request)).await?;
-
-        let command = R::COMMAND.to_string();
 
         let response = callback_rx.await??;
         log::debug!(
@@ -135,21 +155,10 @@ impl DebugAdapterClient {
         );
         log::debug!("  response: {response:?}");
 
-        match response.success {
-            true => {
-                if let Some(json) = response.body {
-                    Ok(serde_json::from_value(json)?)
-                // Note: dap types configure themselves to return `None` when an empty object is received,
-                // which then fails here...
-                } else if let Ok(result) =
-                    serde_json::from_value(serde_json::Value::Object(Default::default()))
-                {
-                    Ok(result)
-                } else {
-                    Ok(serde_json::from_value(Default::default())?)
-                }
-            }
-            false => anyhow::bail!("Request failed: {}", response.message.unwrap_or_default()),
+        if response.success {
+            Ok(response.body)
+        } else {
+            anyhow::bail!("Request failed: {}", response.message.unwrap_or_default());
         }
     }
 
