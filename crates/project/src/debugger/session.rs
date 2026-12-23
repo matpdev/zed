@@ -698,6 +698,7 @@ pub struct Session {
     label: Option<SharedString>,
     adapter: DebugAdapterName,
     pub(super) capabilities: Capabilities,
+    stopped_details: Option<StoppedDetails>,
     child_session_ids: HashSet<SessionId>,
     parent_session: Option<Entity<Session>>,
     output_token: OutputToken,
@@ -787,6 +788,32 @@ impl CompletionsQuery {
             frame_id,
             line: Some(row as u64),
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoppedDetails {
+    pub reason: String,
+    pub description: Option<String>,
+    pub text: Option<String>,
+    pub exception_id: Option<String>,
+    pub exception_description: Option<String>,
+    pub exception_type: Option<String>,
+    pub exception_message: Option<String>,
+    pub exception_stack_trace: Option<String>,
+}
+
+impl StoppedDetails {
+    pub fn is_exception(&self) -> bool {
+        self.reason.eq_ignore_ascii_case("exception") || self.exception_id.is_some()
+    }
+
+    pub fn summary(&self) -> Option<&str> {
+        self.exception_message
+            .as_deref()
+            .or(self.exception_description.as_deref())
+            .or(self.description.as_deref())
+            .or(self.text.as_deref())
     }
 }
 
@@ -903,8 +930,13 @@ impl Session {
                 node_runtime,
                 http_client,
                 companion_port: None,
+                stopped_details: None,
             }
         })
+    }
+
+    pub fn stopped_details(&self) -> Option<&StoppedDetails> {
+        self.stopped_details.as_ref()
     }
 
     pub fn task_context(&self) -> &SharedTaskContext {
@@ -1520,6 +1552,104 @@ impl Session {
             );
         }
 
+        let reason = serde_json::to_value(&event.reason)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| format!("{:?}", event.reason));
+        let is_exception = reason.eq_ignore_ascii_case("exception");
+        self.stopped_details = Some(StoppedDetails {
+            reason: reason.clone(),
+            description: event.description.clone(),
+            text: event.text.clone(),
+            exception_id: None,
+            exception_description: None,
+            exception_type: None,
+            exception_message: None,
+            exception_stack_trace: None,
+        });
+
+        if is_exception
+            && self.capabilities.supports_exception_info_request.unwrap_or(false)
+            && let Some(thread_id) = event.thread_id
+        {
+            let task = self.request_raw(
+                "exceptionInfo".to_string(),
+                Some(serde_json::json!({ "threadId": thread_id })),
+                cx,
+            );
+            cx.spawn(async move |this, cx| {
+                let Ok(Some(body)) = task.await else {
+                    return;
+                };
+                let exception_id = body
+                    .get("exceptionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let exception_description = body
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let details = body.get("details");
+                let exception_type = details
+                    .and_then(|d| d.get("typeName").or_else(|| d.get("fullTypeName")))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let exception_message = details
+                    .and_then(|d| d.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let exception_stack_trace = details
+                    .and_then(|d| d.get("stackTrace"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+
+                let mut console_lines = Vec::new();
+                let header = exception_type
+                    .as_deref()
+                    .or(exception_id.as_deref())
+                    .unwrap_or("Exception");
+                if let Some(msg) = exception_message
+                    .as_deref()
+                    .or(exception_description.as_deref())
+                {
+                    console_lines.push(format!("{header}: {msg}"));
+                } else {
+                    console_lines.push(header.to_string());
+                }
+                if let Some(stack) = exception_stack_trace.as_deref()
+                    && !stack.trim().is_empty()
+                {
+                    console_lines.push(stack.to_string());
+                }
+                let formatted_output = format!("{}\n", console_lines.join("\n"));
+
+                this.update(cx, |session, cx| {
+                    if let Some(stopped) = session.stopped_details.as_mut() {
+                        stopped.exception_id = exception_id;
+                        stopped.exception_description = exception_description;
+                        stopped.exception_type = exception_type;
+                        stopped.exception_message = exception_message;
+                        stopped.exception_stack_trace = exception_stack_trace;
+                    }
+                    session.push_output(OutputEvent {
+                        category: Some(dap::OutputEventCategory::Stderr),
+                        output: formatted_output,
+                        group: None,
+                        variables_reference: None,
+                        source: None,
+                        line: None,
+                        column: None,
+                        data: None,
+                        location_reference: None,
+                    });
+                    cx.emit(SessionEvent::ConsoleOutput);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+
         self.invalidate_generic();
         self.active_snapshot.threads.clear();
         self.active_snapshot.variables.clear();
@@ -1545,6 +1675,7 @@ impl Session {
             Events::Continued(event) => {
                 // DAP defines an omitted `allThreadsContinued` as `true`.
                 if event.all_threads_continued.unwrap_or(true) {
+                    self.stopped_details = None;
                     self.active_snapshot.thread_states.continue_all_threads();
                     self.breakpoint_store.update(cx, |store, cx| {
                         store.remove_active_position(Some(self.session_id()), cx)

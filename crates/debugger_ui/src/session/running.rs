@@ -172,11 +172,95 @@ impl Render for RunningState {
                 (callbacks.wrap_div_with_search_actions)(div(), self.active_pane.clone())
             })
             .unwrap_or_else(div);
+        let stopped_banner = self.session.read(cx).stopped_details().and_then(|details| {
+            let is_exception = details.is_exception();
+            let summary = details.summary().map(str::to_string);
+            if !is_exception && summary.is_none() {
+                return None;
+            }
+            let title = if is_exception {
+                details
+                    .exception_type
+                    .as_deref()
+                    .or(details.exception_id.as_deref())
+                    .map(|name| format!("Exception: {name}"))
+                    .unwrap_or_else(|| "Paused on exception".to_string())
+            } else {
+                format!("Paused ({})", details.reason)
+            };
+            let copy_payload = if details.exception_stack_trace.is_some() || summary.is_some() {
+                let mut parts = vec![title.clone()];
+                if let Some(msg) = &summary {
+                    parts.push(msg.clone());
+                }
+                if let Some(stack) = &details.exception_stack_trace {
+                    parts.push(stack.clone());
+                }
+                Some(parts.join("\n"))
+            } else {
+                None
+            };
+            let icon = if is_exception {
+                IconName::Warning
+            } else {
+                IconName::Info
+            };
+            let icon_color = if is_exception {
+                Color::Error
+            } else {
+                Color::Accent
+            };
+            Some(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .bg(cx.theme().colors().surface_background)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
+                            .child(
+                                Label::new(title)
+                                    .size(LabelSize::Small)
+                                    .weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .when_some(summary, |this, text| {
+                                this.child(
+                                    Label::new(text)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                )
+                            }),
+                    )
+                    .when_some(copy_payload, |this, payload| {
+                        this.child(
+                            Button::new("copy-stopped-details", "Copy Details")
+                                .style(ButtonStyle::Subtle)
+                                .label_size(LabelSize::Small)
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        payload.clone(),
+                                    ));
+                                }),
+                        )
+                    }),
+            )
+        });
+
         outer
             .v_flex()
             .size_full()
             .key_context("DebugSessionItem")
             .track_focus(&self.focus_handle(cx))
+            .children(stopped_banner)
             .child(h_flex().flex_1().child(pane))
     }
 }
