@@ -9,7 +9,7 @@ mod extension_store_test;
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_compression::futures::bufread::GzipDecoder;
 use async_tar::Archive;
-use client::{Client, proto, telemetry::Telemetry};
+use client::{Client, proto, telemetry::Telemetry, zed_urls::ApiUrlExt as _};
 use cloud_api_types::{ExtensionMetadata, ExtensionProvides, GetExtensionsResponse};
 use collections::{BTreeMap, BTreeSet, FxHashSet, HashMap, HashSet, btree_map};
 pub use extension::ExtensionManifest;
@@ -39,7 +39,6 @@ use language::{
     LanguageConfig, LanguageMatcher, LanguageName, LanguageQueries, LoadedLanguage, QueryFile,
     QueryFileContents, QueryFiles, Rope,
 };
-use node_runtime::NodeRuntime;
 use project::{
     ContextProviderWithTasks, File as ProjectFile, Project, buffer_store::BufferStore,
     buffer_store::BufferStoreEvent, debugger::dap_store::DapStore,
@@ -326,7 +325,7 @@ pub fn init(
     extension_host_proxy: Arc<ExtensionHostProxy>,
     fs: Arc<dyn Fs>,
     client: Arc<Client>,
-    node_runtime: NodeRuntime,
+    managed_resources: Entity<managed_resources::ManagedResourceStore>,
     cx: &mut App,
 ) {
     let store = cx.new(move |cx| {
@@ -338,7 +337,7 @@ pub fn init(
             client.http_client(),
             client.http_client(),
             Some(client.telemetry().clone()),
-            node_runtime,
+            managed_resources,
             cx,
         )
     });
@@ -385,7 +384,7 @@ impl ExtensionStore {
         http_client: Arc<HttpClientWithUrl>,
         builder_client: Arc<dyn HttpClient>,
         telemetry: Option<Arc<Telemetry>>,
-        node_runtime: NodeRuntime,
+        managed_resources: Entity<managed_resources::ManagedResourceStore>,
         cx: &mut Context<Self>,
     ) -> Self {
         let work_dir = extensions_dir.join("work");
@@ -408,7 +407,7 @@ impl ExtensionStore {
             wasm_host: WasmHost::new(
                 fs.clone(),
                 http_client.clone(),
-                node_runtime,
+                managed_resources,
                 extension_host_proxy,
                 work_dir,
                 cx,
@@ -489,7 +488,7 @@ impl ExtensionStore {
                 load_initial_extensions.await;
 
                 let mut index_changed = false;
-                let mut debounce_timer = cx.background_spawn(futures::future::pending()).fuse();
+                let mut debounce_timer = futures::future::Fuse::terminated();
 
                 loop {
                     select_biased! {
@@ -708,6 +707,10 @@ impl ExtensionStore {
                 if let Some(download_url) = entry.download_url {
                     custom_urls.push((
                         (entry.metadata.id.clone(), entry.metadata.manifest.version.clone()),
+                        download_url.clone(),
+                    ));
+                    custom_urls.push((
+                        (entry.metadata.id.clone(), Arc::from("latest")),
                         download_url,
                     ));
                 }
@@ -796,6 +799,10 @@ impl ExtensionStore {
                 if let Some(download_url) = entry.download_url {
                     custom_urls.push((
                         (entry.metadata.id.clone(), entry.metadata.manifest.version.clone()),
+                        download_url.clone(),
+                    ));
+                    custom_urls.push((
+                        (entry.metadata.id.clone(), Arc::from("latest")),
                         download_url,
                     ));
                 }
@@ -987,7 +994,7 @@ impl ExtensionStore {
         query: &[(&str, &str)],
         cx: &mut Context<ExtensionStore>,
     ) -> Task<Result<Vec<ExtensionMetadata>>> {
-        let url = self.http_client.build_zed_api_url(path, query);
+        let url = self.http_client.build_api_url(path, query);
         let http_client = self.http_client.clone();
         cx.spawn(async move |_, _| {
             let mut response = http_client
@@ -1061,6 +1068,13 @@ impl ExtensionStore {
                     .get(url.as_ref(), Default::default(), true)
                     .await
                     .context("downloading extension")?;
+
+                if !response.status().is_success() {
+                    bail!(
+                        "downloading extension from `{url}` failed with status {}",
+                        response.status()
+                    );
+                }
 
                 let content_length = response
                     .headers()
@@ -1146,25 +1160,30 @@ impl ExtensionStore {
     pub fn install_latest_extension(&mut self, extension_id: Arc<str>, cx: &mut Context<Self>) {
         log::info!("installing extension {extension_id} latest version");
 
+        let custom_url = self
+            .custom_download_urls
+            .get(&(extension_id.clone(), Arc::from("latest")))
+            .and_then(|url| url.parse::<url::Url>().ok());
+
         let schema_versions = schema_version_range();
         let wasm_api_versions = wasm_api_version_range(ReleaseChannel::global(cx));
 
-        let Some(url) = self
-            .http_client
-            .build_zed_api_url(
-                &format!("/extensions/{extension_id}/download"),
-                &[
-                    ("min_schema_version", &schema_versions.start().to_string()),
-                    ("max_schema_version", &schema_versions.end().to_string()),
-                    (
-                        "min_wasm_api_version",
-                        &wasm_api_versions.start().to_string(),
-                    ),
-                    ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
-                ],
-            )
-            .log_err()
-        else {
+        let Some(url) = custom_url.or_else(|| {
+            self.http_client
+                .build_api_url(
+                    &format!("/extensions/{extension_id}/download"),
+                    &[
+                        ("min_schema_version", &schema_versions.start().to_string()),
+                        ("max_schema_version", &schema_versions.end().to_string()),
+                        (
+                            "min_wasm_api_version",
+                            &wasm_api_versions.start().to_string(),
+                        ),
+                        ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
+                    ],
+                )
+                .log_err()
+        }) else {
             return;
         };
 
@@ -1200,7 +1219,7 @@ impl ExtensionStore {
             .and_then(|url| url.parse::<url::Url>().ok());
         let Some(url) = custom_url.or_else(|| {
             self.http_client
-                .build_zed_api_url(
+                .build_api_url(
                     &format!("/extensions/{extension_id}/{version}/download"),
                     &[],
                 )

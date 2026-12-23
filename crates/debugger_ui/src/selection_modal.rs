@@ -183,8 +183,8 @@ impl PickerDelegate for SelectionModalDelegate {
     ) -> Task<()> {
         let items = self.items.clone();
         cx.spawn(async move |this, cx| {
-            let matches = fuzzy::match_strings(
-                &items
+            let candidates = Arc::new(
+                items
                     .iter()
                     .enumerate()
                     .map(|(id, item)| {
@@ -195,11 +195,14 @@ impl PickerDelegate for SelectionModalDelegate {
                         StringMatchCandidate::new(id, &text)
                     })
                     .collect::<Vec<_>>(),
+            );
+            let matches = fuzzy::match_strings(
+                candidates,
                 &query,
                 true,
                 true,
                 100,
-                &Default::default(),
+                Default::default(),
                 cx.background_executor().clone(),
             )
             .await;
