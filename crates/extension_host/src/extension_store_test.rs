@@ -12,9 +12,6 @@ use crate::{
 use async_compression::futures::bufread::GzipEncoder;
 use async_trait::async_trait;
 use client::{AnyProtoClient, TypedEnvelope, proto};
-<<<<<<< HEAD
-=======
->>>>>>> upstream/main
 use collections::{BTreeMap, HashMap, HashSet};
 use extension::{
     BuildTaskTemplate, CodeLabel, Command, Completion, ContextServerConfiguration,
