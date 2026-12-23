@@ -17,6 +17,7 @@ pub struct ExtensionSettings {
     pub auto_update_extensions: HashMap<Arc<str>, bool>,
     pub suggest_extensions: bool,
     pub granted_capabilities: Vec<ExtensionCapability>,
+    pub custom_extension_registries: Vec<String>,
 }
 
 impl ExtensionSettings {
@@ -62,6 +63,7 @@ impl Settings for ExtensionSettings {
                     }
                 })
                 .collect(),
+            custom_extension_registries: content.extension.custom_extension_registries.clone(),
         }
     }
 }

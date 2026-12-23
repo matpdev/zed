@@ -26,6 +26,13 @@ pub struct ExtensionSettingsContent {
     pub suggest_extensions: bool,
     /// The capabilities granted to extensions.
     pub granted_extension_capabilities: Option<Vec<ExtensionCapabilityContent>>,
+    /// Additional custom extension registry `index.json` URLs.
+    #[serde(default = "default_custom_extension_registries")]
+    pub custom_extension_registries: Vec<String>,
+}
+
+fn default_custom_extension_registries() -> Vec<String> {
+    vec!["https://raw.githubusercontent.com/matpdev/zed-extensions/main/index.json".to_string()]
 }
 
 impl Default for ExtensionSettingsContent {
@@ -35,6 +42,7 @@ impl Default for ExtensionSettingsContent {
             auto_update_extensions: HashMap::default(),
             suggest_extensions: true,
             granted_extension_capabilities: None,
+            custom_extension_registries: default_custom_extension_registries(),
         }
     }
 }

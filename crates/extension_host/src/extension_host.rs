@@ -177,6 +177,7 @@ pub struct ExtensionStore {
     pub tasks: Vec<Task<()>>,
     pub(crate) remote_clients: HashMap<EntityId, RemoteClientState>,
     pub(crate) initial_index_load: Shared<Task<()>>,
+    pub(crate) custom_download_urls: HashMap<(Arc<str>, Arc<str>), String>,
 }
 
 pub(crate) struct RemoteClientState {
@@ -421,6 +422,7 @@ impl ExtensionStore {
 
             remote_clients: HashMap::default(),
             initial_index_load: Task::ready(()).shared(),
+            custom_download_urls: HashMap::default(),
         };
 
         // The extensions store maintains an index file, which contains a complete
@@ -680,18 +682,71 @@ impl ExtensionStore {
             query.push(("filter", search));
         }
 
-        let provides_filter = provides_filter.map(|provides_filter| {
+        let provides_filter_str = provides_filter.map(|provides_filter| {
             provides_filter
                 .iter()
                 .map(|provides| provides.to_string())
                 .collect::<Vec<_>>()
                 .join(",")
         });
-        if let Some(provides_filter) = provides_filter.as_deref() {
+        if let Some(provides_filter) = provides_filter_str.as_deref() {
             query.push(("provides", provides_filter));
         }
 
-        self.fetch_extensions_from_api("/extensions", &query, cx)
+        let api_task = self.fetch_extensions_from_api("/extensions", &query, cx);
+        let custom_task = self.fetch_custom_registry_entries(cx);
+        let search_owned = search.map(str::to_lowercase);
+        let provides_owned = provides_filter.cloned();
+
+        cx.spawn(async move |this, cx| {
+            let (api_result, custom_entries) = futures::join!(api_task, custom_task);
+            let mut merged = api_result.unwrap_or_default();
+            let mut custom_urls = Vec::new();
+            let mut custom_metadata = Vec::new();
+
+            for entry in custom_entries {
+                if let Some(download_url) = entry.download_url {
+                    custom_urls.push((
+                        (entry.metadata.id.clone(), entry.metadata.manifest.version.clone()),
+                        download_url,
+                    ));
+                }
+                let matches_search = search_owned.as_ref().is_none_or(|needle| {
+                    entry.metadata.id.to_lowercase().contains(needle)
+                        || entry.metadata.manifest.name.to_lowercase().contains(needle)
+                        || entry
+                            .metadata
+                            .manifest
+                            .description
+                            .as_ref()
+                            .is_some_and(|desc| desc.to_lowercase().contains(needle))
+                });
+                let matches_provides = provides_owned.as_ref().is_none_or(|filter| {
+                    filter.is_empty()
+                        || filter
+                            .iter()
+                            .any(|item| entry.metadata.manifest.provides.contains(item))
+                });
+                if matches_search && matches_provides {
+                    custom_metadata.push(entry.metadata);
+                }
+            }
+
+            if !custom_urls.is_empty() {
+                this.update(cx, |this, _| {
+                    for (key, url) in custom_urls {
+                        this.custom_download_urls.insert(key, url);
+                    }
+                })
+                .ok();
+            }
+
+            let custom_ids: HashSet<Arc<str>> =
+                custom_metadata.iter().map(|ext| ext.id.clone()).collect();
+            merged.retain(|ext| !custom_ids.contains(&ext.id));
+            custom_metadata.extend(merged);
+            Ok(custom_metadata)
+        })
     }
 
     pub fn fetch_extensions_with_update_available(
@@ -701,12 +756,16 @@ impl ExtensionStore {
         let schema_versions = schema_version_range();
         let wasm_api_versions = wasm_api_version_range(ReleaseChannel::global(cx));
         let extension_settings = ExtensionSettings::get_global(cx);
-        let extension_ids = self
+        let installed_ids: HashSet<Arc<str>> = self
             .extension_index
             .extensions
             .iter()
             .filter(|(id, entry)| !entry.dev && extension_settings.should_auto_update(id))
-            .map(|(id, _)| id.as_ref())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let extension_ids = installed_ids
+            .iter()
+            .map(|id| id.as_ref())
             .collect::<Vec<_>>()
             .join(",");
         let task = self.fetch_extensions_from_api(
@@ -723,9 +782,35 @@ impl ExtensionStore {
             ],
             cx,
         );
+        let custom_task = self.fetch_custom_registry_entries(cx);
         cx.spawn(async move |this, cx| {
-            let extensions = task.await?;
+            let (api_result, custom_entries) = futures::join!(task, custom_task);
+            let mut extensions = api_result.unwrap_or_default();
+            let mut custom_urls = Vec::new();
+            let mut custom_updates = Vec::new();
+
+            for entry in custom_entries {
+                if !installed_ids.contains(&entry.metadata.id) {
+                    continue;
+                }
+                if let Some(download_url) = entry.download_url {
+                    custom_urls.push((
+                        (entry.metadata.id.clone(), entry.metadata.manifest.version.clone()),
+                        download_url,
+                    ));
+                }
+                custom_updates.push(entry.metadata);
+            }
+
             this.update(cx, |this, _cx| {
+                for (key, url) in custom_urls {
+                    this.custom_download_urls.insert(key, url);
+                }
+                let custom_ids: HashSet<Arc<str>> =
+                    custom_updates.iter().map(|ext| ext.id.clone()).collect();
+                extensions.retain(|ext| !custom_ids.contains(&ext.id));
+                extensions.extend(custom_updates);
+
                 extensions
                     .into_iter()
                     .filter(|extension| {
@@ -746,7 +831,83 @@ impl ExtensionStore {
         extension_id: &str,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<ExtensionMetadata>>> {
-        self.fetch_extensions_from_api(&format!("/extensions/{extension_id}"), &[], cx)
+        let api_task =
+            self.fetch_extensions_from_api(&format!("/extensions/{extension_id}"), &[], cx);
+        let custom_task = self.fetch_custom_registry_entries(cx);
+        let extension_id = extension_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let (api_result, custom_entries) = futures::join!(api_task, custom_task);
+            let mut custom_versions = Vec::new();
+            let mut custom_urls = Vec::new();
+            for entry in custom_entries {
+                if entry.metadata.id.as_ref() == extension_id {
+                    if let Some(download_url) = entry.download_url {
+                        custom_urls.push((
+                            (entry.metadata.id.clone(), entry.metadata.manifest.version.clone()),
+                            download_url,
+                        ));
+                    }
+                    custom_versions.push(entry.metadata);
+                }
+            }
+            if !custom_urls.is_empty() {
+                this.update(cx, |this, _| {
+                    for (key, url) in custom_urls {
+                        this.custom_download_urls.insert(key, url);
+                    }
+                })
+                .ok();
+            }
+            if !custom_versions.is_empty() {
+                return Ok(custom_versions);
+            }
+            api_result
+        })
+    }
+
+    fn fetch_custom_registry_entries(
+        &self,
+        cx: &App,
+    ) -> Task<Vec<CustomRegistryExtension>> {
+        let registries = ExtensionSettings::get_global(cx)
+            .custom_extension_registries
+            .clone();
+        if registries.is_empty() {
+            return Task::ready(Vec::new());
+        }
+        let http_client = self.http_client.clone();
+        cx.background_spawn(async move {
+            let mut all_entries = Vec::new();
+            for registry_url in registries {
+                let Ok(mut response) = http_client
+                    .get(&registry_url, AsyncBody::empty(), true)
+                    .await
+                else {
+                    log::warn!("Failed to fetch custom extension registry `{registry_url}`");
+                    continue;
+                };
+                if !response.status().is_success() {
+                    log::warn!(
+                        "Custom extension registry `{registry_url}` returned status {}",
+                        response.status()
+                    );
+                    continue;
+                }
+                let mut body = Vec::new();
+                if response.body_mut().read_to_end(&mut body).await.is_err() {
+                    continue;
+                }
+                match serde_json::from_slice::<CustomRegistryResponse>(&body) {
+                    Ok(parsed) => all_entries.extend(parsed.data),
+                    Err(error) => {
+                        log::warn!(
+                            "Failed to parse custom extension registry `{registry_url}`: {error}"
+                        );
+                    }
+                }
+            }
+            all_entries
+        })
     }
 
     /// Installs any extensions that should be included with Zed by default.
@@ -1033,14 +1194,18 @@ impl ExtensionStore {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         log::info!("installing extension {extension_id} {version}");
-        let Some(url) = self
-            .http_client
-            .build_zed_api_url(
-                &format!("/extensions/{extension_id}/{version}/download"),
-                &[],
-            )
-            .log_err()
-        else {
+        let custom_url = self
+            .custom_download_urls
+            .get(&(extension_id.clone(), version.clone()))
+            .and_then(|url| url.parse::<url::Url>().ok());
+        let Some(url) = custom_url.or_else(|| {
+            self.http_client
+                .build_zed_api_url(
+                    &format!("/extensions/{extension_id}/{version}/download"),
+                    &[],
+                )
+                .log_err()
+        }) else {
             return Task::ready(Ok(()));
         };
 
@@ -2530,6 +2695,18 @@ impl ExtensionStore {
         })
         .detach();
     }
+}
+
+#[derive(Deserialize)]
+struct CustomRegistryResponse {
+    data: Vec<CustomRegistryExtension>,
+}
+
+#[derive(Deserialize)]
+struct CustomRegistryExtension {
+    #[serde(flatten)]
+    metadata: ExtensionMetadata,
+    download_url: Option<String>,
 }
 
 struct ProjectWorktreeDelegate {
