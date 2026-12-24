@@ -185,4 +185,4 @@ jobs:
             echo "No macOS DMGs built; skipping upload."
             exit 0
           fi
-          gh release upload "$TAG" "${dmgs[@]}" --clobber
+          gh release upload "$TAG" "${dmgs[@]}" -R "${{ github.repository }}" --clobber
