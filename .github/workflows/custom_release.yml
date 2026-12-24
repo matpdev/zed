@@ -27,6 +27,8 @@ jobs:
       CARGO_TARGET_DIR: /mnt/zed-target
       # Only the binaries are shipped; skipping DWARF saves disk space and link time.
       CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_LTO: "off"
       ZED_UPDATE_EXPLANATION: "Custom build: run script/install-custom from the zed checkout to update"
     steps:
       - name: Free disk space
@@ -46,6 +48,11 @@ jobs:
           sudo apt-get update
           ./script/linux
           sudo apt-get install -y mold
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "custom-linux-x86_64"
+          cache-on-failure: true
 
       - name: Build
         run: |
@@ -79,11 +86,20 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_LTO: "off"
       ZED_UPDATE_EXPLANATION: "Custom build: download the new .dmg from github.com/matpdev/zed/releases"
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "custom-macos-${{ matrix.arch }}"
+          cache-on-failure: true
+          cache-directories: |
+            ~/.cargo/bin
 
       - name: Show toolchain
         run: |
@@ -108,11 +124,12 @@ jobs:
           path: dist/zed-custom-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
 
-  publish:
-    needs: [linux, macos]
-    # Publish whenever Linux built, with whichever macOS builds succeeded.
-    if: always() && needs.linux.result == 'success'
+  publish_linux:
+    needs: [linux]
+    if: needs.linux.result == 'success'
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -120,10 +137,11 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          name: linux-x86_64
           path: dist
-          merge-multiple: true
 
-      - name: Publish release
+      - name: Publish Linux release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -131,6 +149,7 @@ jobs:
           release=$(tar -xzOf dist/zed-custom-linux-x86_64.tar.gz zed-custom/RELEASE)
           # Not `v*`: those tags would trigger Zed's own release workflow.
           tag="custom-$release"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           notes="$(git log -1 --format='%s%n%n%b')
 
           macOS: the app is not notarized. After copying Zed to Applications, run once:
@@ -144,3 +163,26 @@ jobs:
           gh release list --limit 100 --json tagName,createdAt \
             --jq 'map(select(.tagName | startswith("custom-"))) | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' |
             while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
+
+  publish_macos:
+    needs: [publish_linux, macos]
+    if: always() && !cancelled() && needs.publish_linux.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Upload macOS DMGs to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.publish_linux.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          dmgs=(dist/*.dmg)
+          if [ ${#dmgs[@]} -eq 0 ]; then
+            echo "No macOS DMGs built; skipping upload."
+            exit 0
+          fi
+          gh release upload "$TAG" "${dmgs[@]}" --clobber
