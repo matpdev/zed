@@ -925,6 +925,20 @@ pub mod preview {
             ]
         );
     }
+
+    pub mod shader {
+        use gpui::actions;
+
+        actions!(
+            shader,
+            [
+                /// Opens a live GPU shader preview for the current file.
+                OpenPreview,
+                /// Opens a live GPU shader preview in a split pane.
+                OpenPreviewToTheSide,
+            ]
+        );
+    }
 }
 
 pub mod agents_sidebar {
