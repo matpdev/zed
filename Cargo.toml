@@ -1064,3 +1064,6 @@ nonminimal_bool = "allow"
 # this workspace on purpose.
 [workspace.metadata.dylint]
 libraries = [{ path = "tooling/lints" }]
+
+[patch."https://github.com/zed-industries/gpui"]
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }

@@ -1,0 +1,66 @@
+[package]
+name = "gpui_renderer_wgpu"
+version = "0.3.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "A wgpu renderer for GPUI"
+repository = "https://github.com/zed-industries/gpui"
+readme = "README.md"
+
+[lib]
+path = "src/gpui_renderer_wgpu.rs"
+doctest = false
+
+[features]
+default = []
+bench-support = ["gpui/bench-support", "headless-renderer"]
+font-kit = ["dep:font-kit"]
+test-support = ["gpui/test-support", "headless-renderer"]
+# A renderer that draws scenes into an offscreen texture and reads them back.
+headless-renderer = ["gpui/headless-renderer"]
+
+[dependencies]
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "ae352876787d0f3ec39592b7ba8fc6186eb4700e", default-features = false, features = ["image"] }
+anyhow = "1.0.86"
+bytemuck = "1"
+cosmic-text = { version = "0.19.0", features = ["peniko"] }
+etagere = "0.3"
+itertools = "0.14.0"
+log = "0.4.16"
+parking_lot = "0.12.1"
+profiling = "1"
+raw-window-handle = "0.6"
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+swash = "0.2.6"
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
+unicode-script = "0.5.7"
+unicode-segmentation = "1.10"
+gpui_util = { git = "https://github.com/zed-industries/gpui", rev = "ae352876787d0f3ec39592b7ba8fc6186eb4700e" }
+
+# Optional: only needed on platforms with multiple font sources (e.g. Linux)
+# WARNING: If you change this, you must also publish a new version of zed-font-kit to crates.io
+font-kit = { git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", package = "zed-font-kit", version = "0.14.1-zed", default-features = false, optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "metal", "gles", "vulkan", "wgsl", "webgpu"] }
+
+[target.'cfg(not(any(target_os = "linux", target_os = "freebsd")))'.dependencies]
+wgpu = { version = "31.0.1", default-features = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["webgl"] }
+
+[dev-dependencies]
+criterion = "0.5"
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "ae352876787d0f3ec39592b7ba8fc6186eb4700e", features = ["bench-support"] }
+# Validate shaders with the same Naga version that wgpu uses at runtime.
+naga = { version = "31.0.1", features = ["wgsl-in"] }
+
+[[bench]]
+name = "layout_line"
+harness = false
+
+[workspace]
