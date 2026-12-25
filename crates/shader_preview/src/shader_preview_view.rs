@@ -55,7 +55,7 @@ impl ShaderPreviewView {
         workspace.register_action(move |workspace, _: &OpenPreviewToTheSide, window, cx| {
             if let Some(editor) = Self::resolve_active_shader_editor(workspace, cx) {
                 let pane = workspace.active_pane().clone();
-                Self::open_preview_to_the_side(workspace, editor, pane, window, cx);
+                Self::open_preview_to_the_side_of_pane(workspace, editor, pane, window, cx);
             }
         });
     }
@@ -75,7 +75,7 @@ impl ShaderPreviewView {
         Self::is_shader_file(&editor, cx).then_some(editor)
     }
 
-    fn open_preview_in_pane(
+    pub fn open_preview_in_pane(
         workspace: &mut Workspace,
         editor: Entity<Editor>,
         pane: Entity<Pane>,
@@ -92,7 +92,7 @@ impl ShaderPreviewView {
         });
     }
 
-    fn open_preview_to_the_side(
+    pub fn open_preview_to_the_side_of_pane(
         workspace: &mut Workspace,
         editor: Entity<Editor>,
         pane: Entity<Pane>,
