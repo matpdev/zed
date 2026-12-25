@@ -110,7 +110,11 @@ fn compile_glsl(source: &str, path: Option<&Path>, workspace_roots: &[PathBuf]) 
             // Fallback to glslangValidator -> SPIR-V -> Naga WGSL when advanced GLSL features are used.
             match compile_glsl_via_glslang(&normalized, path, workspace_roots) {
                 Ok(module) => module,
-                Err(_) => {
+                Err(glslang_err) => {
+                    let glslang_msg = glslang_err.to_string();
+                    if !glslang_msg.contains("glslangValidator not available") {
+                        return Err(anyhow!("GLSL compile error:\n{glslang_msg}"));
+                    }
                     let details = naga_err
                         .errors
                         .into_iter()
